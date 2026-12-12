@@ -10,9 +10,11 @@
         (bytevector-u8-set! bv i (string->number (substring s (fx* 2 i) (fx+ (fx* 2 i) 2)) 16)))))
 
   (define (bytevector->hex bv)
-    (call-with-string-output-port
-      (lambda (p)
-        (for-each (lambda (b) (fprintf p "~(~2,'0x~)" b)) (bytevector->u8-list bv)))))
+    (let* ([digits "0123456789abcdef"] [n (bytevector-length bv)] [s (make-string (fx* 2 n))])
+      (do ([i 0 (fx+ i 1)]) ((fx= i n) s)
+        (let ([b (bytevector-u8-ref bv i)])
+          (string-set! s (fx* 2 i) (string-ref digits (fxsrl b 4)))
+          (string-set! s (fx+ (fx* 2 i) 1) (string-ref digits (fxand b 15)))))))
 
   (define (bytevector-prefix bv n)
     (let ([prefix (make-bytevector n)])
