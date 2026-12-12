@@ -28,7 +28,7 @@
     (call-with-port (open-file-output-port path) (lambda (p) (put-bytevector p bv)))
     (dynamic-wind void (lambda () (proc path)) (lambda () (delete-file path)))))
 
-(define sizes '(0 1 4095 262143 262144 262145 786437))
+(define sizes '(0 1 4095 65535 65536 65537 196613 786437))
 
 (test "a port's bytes to its end"
   (for-each

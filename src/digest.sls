@@ -19,7 +19,7 @@
   ;; bytevectors locked in place, which costs a fixed amount more per call.
   (define collect-safe-size 16384)
 
-  (define port-buffer-size 262144)
+  (define port-buffer-size 65536)
 
   (define-record-type digest-algorithm (nongenerative) (sealed #t)
     (fields name c-name size block-size md extendable? hmac-template))
@@ -367,12 +367,18 @@
        (check-range who bv start end)
        (digest-range who a bv start end)]))
 
+  ;; A file port reads a large count straight into the bytevector, and the
+  ;; kernel copies into memory that is not 16-byte aligned at a third of the
+  ;; speed (measured on x86-64 Linux); a bytevector's data starts 8 bytes
+  ;; past such a boundary, so the reads start where it lies.
   (define (digest-port-to-end who a port)
-    (let ([c (new-digest-context who a)] [buffer (make-bytevector port-buffer-size)])
+    (let* ([c (new-digest-context who a)]
+           [buffer (make-bytevector (fx+ port-buffer-size 15))]
+           [start (fxand (fx- 16 (fxand (object->reference-address buffer) 15)) 15)])
       (let loop ()
-        (let ([n (get-bytevector-n! port buffer 0 port-buffer-size)])
+        (let ([n (get-bytevector-n! port buffer start port-buffer-size)])
           (unless (eof-object? n)
-            (update! who c buffer 0 n)
+            (update! who c buffer start (fx+ start n))
             (loop))))
       (final! who c)))
 

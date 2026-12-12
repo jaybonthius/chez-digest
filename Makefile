@@ -30,6 +30,13 @@ $(TESTS:%=run/%): run/%: build
 	if [ $$status -ne 0 ] || [ -s $$err ]; then rm -f $$err; echo "FAIL $*" >&2; exit 1; fi; \
 	rm -f $$err
 
+# Each figure comes from processes of its own, at optimize-level 2 and 3;
+# level 3 removes Chez's safety checks, so the two show what they cost.
+bench:
+	$(MAKE) build LEVEL=2
+	$(MAKE) build LEVEL=3
+	$(CAP) $(SCHEME) -q --script bench/run.ss $(SCHEME)
+
 differential: build
 	$(CAP) $(SCHEME) --libdirs '$(LIBDIRS)' --program ./$(OBJ)/tests/differential.so
 
