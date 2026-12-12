@@ -18,8 +18,9 @@ build:
 	$(CAP) $(SCHEME) -q --libdirs $(DEPENDENCIES) --script build.ss $(LEVEL) $(OBJ)
 
 # chez-test reports a failure on standard error and still exits 0, so a test
-# file that writes there fails. A test file with a .cnf file of the same name
-# runs with that file as its OpenSSL configuration.
+# file that writes there fails. OpenSSL reads its configuration when
+# libcrypto loads, so a test of a libcrypto that lacks algorithms runs under
+# the .cnf file named after it.
 test: $(TESTS:%=run/%)
 
 $(TESTS:%=run/%): run/%: build
