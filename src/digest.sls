@@ -53,8 +53,8 @@
   (define iter-key (c-string "iter"))
   (define pkcs5-key (c-string "pkcs5"))
 
-  (define (param key type data)
-    (list key type data))
+  (define-record-type param (nongenerative) (sealed #t)
+    (fields key type data))
 
   (define (c-integer size value)
     (let ([data (make-immobile-bytevector size)])
@@ -67,7 +67,7 @@
   (define (fill-params! array params)
     (let loop ([params params] [at 0])
       (unless (null? params)
-        (let ([key (car (car params))] [type (cadr (car params))] [data (caddr (car params))])
+        (let* ([p (car params)] [key (param-key p)] [type (param-type p)] [data (param-data p)])
           (bytevector-u64-native-set! array at (object->reference-address key))
           (bytevector-u32-native-set! array (fx+ at 8) type)
           (bytevector-u64-native-set! array (fx+ at 16) (object->reference-address data))
@@ -100,8 +100,8 @@
         (let ([ctx (evp-mac-ctx-new hmac-mac)])
           (cond
             [(= ctx 0) (libcrypto-error-reason) 0]
-            [(fx= 1 (evp-mac-ctx-set-params ctx (make-param-array
-                                                  (list (param digest-key param-utf8-string c-name)))))
+            [(fx= 1 (evp-mac-ctx-set-params ctx
+                      (make-param-array (list (make-param digest-key param-utf8-string c-name)))))
              ctx]
             [else (libcrypto-error-reason) (evp-mac-ctx-free ctx) 0]))))
 
@@ -194,7 +194,7 @@
         (for-each unlock-object bytevectors)
         result)))
 
-  (define (address bv start)
+  (define (bytevector-address bv start)
     (+ (object->reference-address bv) start))
 
   (define-record-type (digest-context make-context-record digest-context?) (nongenerative) (sealed #t)
@@ -249,7 +249,12 @@
           (let ([address (evp-mac-ctx-dup (digest-algorithm-hmac-template a))])
             (cond
               [(= address 0) #f]
-              [(fx= 1 (evp-mac-init address key (bytevector-length key) 0))
+              [(fx= 1 (let ([n (bytevector-length key)])
+                        (if (fx< n collect-safe-size)
+                            (evp-mac-init address key n 0)
+                            (call-locked (list key)
+                              (lambda ()
+                                (evp-mac-init/collect-safe address (bytevector-address key 0) n 0))))))
                (guarded-context a #t address)]
               [else (evp-mac-ctx-free address) #f])))
         (raise-libcrypto-error who)))
@@ -264,8 +269,8 @@
                     (call-locked (list bv)
                       (lambda ()
                         (if hmac?
-                            (evp-mac-update/collect-safe context (address bv start) n)
-                            (evp-digest-update/collect-safe context (address bv start) n))))))
+                            (evp-mac-update/collect-safe context (bytevector-address bv start) n)
+                            (evp-digest-update/collect-safe context (bytevector-address bv start) n))))))
         (raise-libcrypto-error who))
       (keep-live c)))
 
@@ -350,8 +355,8 @@
                           (digest-algorithm-md a) 0)
                         (call-locked (list bv out)
                           (lambda ()
-                            (evp-digest/collect-safe (address bv start) n (address out 0) 0
-                              (digest-algorithm-md a) 0)))))
+                            (evp-digest/collect-safe (bytevector-address bv start) n
+                              (bytevector-address out 0) 0 (digest-algorithm-md a) 0)))))
             (raise-libcrypto-error who))
           out)))
 
@@ -416,30 +421,27 @@
          (final! who c))]))
 
   (define (derive who kdf size params)
-    (let ([out (make-bytevector size)]
-          [array (make-immobile-bytevector (fx* (fx+ (length params) 1) param-size) 0)]
-          [data (map caddr params)])
-      (let ([ok (call-locked (cons out data)
-                  (lambda ()
-                    (fill-params! array params)
-                    (let ([context (evp-kdf-ctx-new kdf)])
-                      (if (= context 0)
-                          0
-                          (let ([ok (evp-kdf-derive/collect-safe context (address out 0) size
-                                      (address array 0))])
-                            (evp-kdf-ctx-free context)
-                            ok)))))])
-        (keep-live array)
-        (unless (fx= ok 1) (raise-libcrypto-error who))
-        out)))
+    (let* ([out (make-bytevector size)]
+           [ok (call-locked (cons out (map param-data params))
+                 (lambda ()
+                   (let ([array (make-param-array params)] [context (evp-kdf-ctx-new kdf)])
+                     (if (= context 0)
+                         0
+                         (let ([ok (evp-kdf-derive/collect-safe context (bytevector-address out 0) size
+                                     (bytevector-address array 0))])
+                           (keep-live array)
+                           (evp-kdf-ctx-free context)
+                           ok)))))])
+      (unless (fx= ok 1) (raise-libcrypto-error who))
+      out))
 
   (define hkdf-extract-and-expand 0)
   (define hkdf-extract-only 1)
   (define hkdf-expand-only 2)
 
   (define (hkdf-params a mode)
-    (list (param digest-key param-utf8-string (digest-algorithm-c-name a))
-          (param mode-key param-integer (c-integer 4 mode))))
+    (list (make-param digest-key param-utf8-string (digest-algorithm-c-name a))
+          (make-param mode-key param-integer (c-integer 4 mode))))
 
   (define (hkdf a key salt info size)
     (define who 'hkdf)
@@ -453,9 +455,9 @@
     (if (fx= size 0)
         (make-bytevector 0)
         (derive who hkdf-kdf size
-          (cons* (param key-key param-octet-string key)
-                 (param salt-key param-octet-string salt)
-                 (param info-key param-octet-string info)
+          (cons* (make-param key-key param-octet-string key)
+                 (make-param salt-key param-octet-string salt)
+                 (make-param info-key param-octet-string info)
                  (hkdf-params a hkdf-extract-and-expand)))))
 
   (define (hkdf-extract a key salt)
@@ -465,8 +467,8 @@
     (check-bytevector who "key" key)
     (check-bytevector who "salt" salt)
     (derive who hkdf-kdf (digest-algorithm-size a)
-      (cons* (param key-key param-octet-string key)
-             (param salt-key param-octet-string salt)
+      (cons* (make-param key-key param-octet-string key)
+             (make-param salt-key param-octet-string salt)
              (hkdf-params a hkdf-extract-only))))
 
   (define (hkdf-expand a prk info size)
@@ -479,8 +481,8 @@
     (if (fx= size 0)
         (make-bytevector 0)
         (derive who hkdf-kdf size
-          (cons* (param key-key param-octet-string prk)
-                 (param info-key param-octet-string info)
+          (cons* (make-param key-key param-octet-string prk)
+                 (make-param info-key param-octet-string info)
                  (hkdf-params a hkdf-expand-only)))))
 
   (define (pbkdf2 a password salt iterations size)
@@ -497,11 +499,11 @@
     ;; pkcs5 1 turns off SP 800-132's lower bounds on salt, size and
     ;; iterations, which RFC 8018 does not have.
     (derive who pbkdf2-kdf size
-      (list (param digest-key param-utf8-string (digest-algorithm-c-name a))
-            (param pass-key param-octet-string password)
-            (param salt-key param-octet-string salt)
-            (param iter-key param-unsigned-integer (c-integer 8 iterations))
-            (param pkcs5-key param-integer (c-integer 4 1)))))
+      (list (make-param digest-key param-utf8-string (digest-algorithm-c-name a))
+            (make-param pass-key param-octet-string password)
+            (make-param salt-key param-octet-string salt)
+            (make-param iter-key param-unsigned-integer (c-integer 8 iterations))
+            (make-param pkcs5-key param-integer (c-integer 4 1)))))
 
   (define (digest=? a b)
     (define who 'digest=?)
@@ -512,7 +514,9 @@
            (fx= 0 (if (fx< n collect-safe-size)
                       (crypto-memcmp a b n)
                       (call-locked (list a b)
-                        (lambda () (crypto-memcmp/collect-safe (address a 0) (address b 0) n))))))))
+                        (lambda ()
+                          (crypto-memcmp/collect-safe (bytevector-address a 0) (bytevector-address b 0)
+                            n))))))))
 
   (record-writer (record-type-descriptor digest-algorithm)
     (lambda (a p wr)

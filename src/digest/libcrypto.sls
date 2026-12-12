@@ -7,7 +7,7 @@
     evp-digest-update evp-digest-update/collect-safe evp-digest-final-ex evp-digest-final-xof
 
     evp-mac-fetch evp-mac-ctx-new evp-mac-ctx-dup evp-mac-ctx-free evp-mac-ctx-set-params
-    evp-mac-init evp-mac-update evp-mac-update/collect-safe evp-mac-final
+    evp-mac-init evp-mac-init/collect-safe evp-mac-update evp-mac-update/collect-safe evp-mac-final
 
     evp-kdf-fetch evp-kdf-ctx-new evp-kdf-ctx-free evp-kdf-derive/collect-safe
 
@@ -80,6 +80,8 @@
   (define evp-mac-ctx-set-params
     (foreign-procedure (entry "EVP_MAC_CTX_set_params") (uptr u8*) int))
   (define evp-mac-init (foreign-procedure (entry "EVP_MAC_init") (uptr u8* size_t uptr) int))
+  (define evp-mac-init/collect-safe
+    (foreign-procedure __collect_safe (entry "EVP_MAC_init") (uptr uptr size_t uptr) int))
   (define evp-mac-update
     (foreign-procedure (entry "EVP_MAC_update") (uptr ftype-scheme-object-pointer size_t) int))
   (define evp-mac-update/collect-safe
