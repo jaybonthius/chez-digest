@@ -9,8 +9,6 @@
 
 (define (bits->bytes text) (fxquotient (string->number text) 8))
 
-;; Feeds the message to a context in pieces of 1 to 131 bytes, the sizes
-;; changing from piece to piece and from message to message.
 (define (digest-in-pieces a bv seed)
   (let ([c (make-digest-context a)] [n (bytevector-length bv)])
     (let loop ([i 0] [k seed])
@@ -20,7 +18,6 @@
           (loop j (fx+ (fxmodulo (fx* k 7) 131) 1)))))
     (digest-final! c)))
 
-;; The message in the middle of a larger bytevector, hashed as a range.
 (define (digest-as-range a bv)
   (let* ([n (bytevector-length bv)] [padded (make-bytevector (fx+ n 37) #xa5)])
     (bytevector-copy! bv 0 padded 17 n)

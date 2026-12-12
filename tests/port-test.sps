@@ -8,7 +8,6 @@
 (define (who-is? who)
   (lambda (c) (and (assertion-violation? c) (who-condition? c) (eq? who (condition-who c)))))
 
-;; Each read returns at most 1 to 7 bytes, the most changing from read to read.
 (define (open-trickling-port bv)
   (let ([at 0] [k 0])
     (make-custom-binary-input-port "trickle"

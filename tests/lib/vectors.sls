@@ -67,7 +67,6 @@
       (unless field (errorf 'rsp-ref "no field ~s in ~s" name group))
       (cdr field)))
 
-  ;; Objects read as association lists with string keys, arrays as lists.
   (define (read-json path)
     (call-with-port (open-data path)
       (lambda (p)

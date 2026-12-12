@@ -5,7 +5,7 @@
 (define seconds (string->number (cadr arguments)))
 
 (define data (make-bytevector (* 100 1024 1024) 7))
-(define same (bytevector-copy data))
+(define same (and (eq? case-name 'compare) (bytevector-copy data)))
 (define key (make-bytevector 32 9))
 (define bare-md (evp-md-fetch 0 "SHA2-256" 0))
 

@@ -12,7 +12,7 @@
     evp-kdf-fetch evp-kdf-ctx-new evp-kdf-ctx-free evp-kdf-derive/collect-safe
 
     crypto-memcmp crypto-memcmp/collect-safe
-    libcrypto-error-reason)
+    libcrypto-error-reason clear-libcrypto-errors!)
   (import (chezscheme))
 
   (define dlopen
@@ -38,7 +38,7 @@
   ;; macOS's own libcrypto.dylib is LibreSSL, which aborts a process that
   ;; loads it by that name, so only Homebrew's OpenSSL is tried there.
   ;; openssl@3 comes first because Homebrew's builds of H2O and curl link
-  ;; it, and one libcrypto in a process is better than two.
+  ;; it, so that a process using them and this library loads one libcrypto.
   (define libcrypto
     (open-first-shared-object 'digest
       '("libcrypto.so.3" "libcrypto.so.4"
@@ -101,13 +101,13 @@
   (define err-get-error (foreign-procedure (entry "ERR_get_error") () unsigned-long))
   (define err-error-string-n
     (foreign-procedure (entry "ERR_error_string_n") (unsigned-long u8* size_t) void))
-  (define err-clear-error (foreign-procedure (entry "ERR_clear_error") () void))
+  (define clear-libcrypto-errors! (foreign-procedure (entry "ERR_clear_error") () void))
 
   ;; OpenSSL queues errors per thread, so the queue is emptied after each
   ;; failure: a later failure on this thread would otherwise report this one.
   (define (libcrypto-error-reason)
     (let ([code (err-get-error)])
-      (err-clear-error)
+      (clear-libcrypto-errors!)
       (and (not (= code 0))
            (let ([text (make-bytevector 256 0)])
              (err-error-string-n code text 256)

@@ -27,8 +27,6 @@
   (let ([b (digest-algorithm-block-size a)])
     (list 0 1 (fx- b 1) b (fx+ b 1) (fx+ (fx* 2 b) 3) (random 300))))
 
-;; A case is the operation, the algorithm, the arguments as the file
-;; writes them, and a thunk for each way the library computes it.
 (define-record-type case-entry (fields operation algorithm arguments computations))
 
 (define (hex-field bv) (string-append "x" (bytevector->hex bv)))
