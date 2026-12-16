@@ -38,13 +38,19 @@
       (bytevector-copy! bytes 0 c 0 n)
       c))
 
-  ;; OSSL_PARAM on LP64: key, data type and padding, data, data size, return size.
-  (define param-size 40)
+  (define-ftype ossl-param
+    (struct
+      [key uptr]
+      [data-type unsigned-int]
+      [data uptr]
+      [data-size size_t]
+      [return-size size_t]))
+
   (define param-integer 1)
   (define param-unsigned-integer 2)
   (define param-utf8-string 4)
   (define param-octet-string 5)
-  (define param-unmodified (- (expt 2 64) 1))
+  (define param-unmodified (- (expt 2 (fx* 8 (foreign-sizeof 'size_t))) 1))
 
   (define digest-key (c-string "digest"))
   (define key-key (c-string "key"))
@@ -65,24 +71,24 @@
 
   ;; Every key and data bytevector must stay where it is until the call that
   ;; reads the array returns: the keys and integers are immobile, and the
-  ;; caller locks the rest.
-  (define (fill-params! array params)
-    (let loop ([params params] [at 0])
-      (unless (null? params)
-        (let* ([p (car params)] [key (param-key p)] [type (param-type p)] [data (param-data p)])
-          (bytevector-u64-native-set! array at (object->reference-address key))
-          (bytevector-u32-native-set! array (fx+ at 8) type)
-          (bytevector-u64-native-set! array (fx+ at 16) (object->reference-address data))
-          (bytevector-u64-native-set! array (fx+ at 24)
-            (if (fx= type param-utf8-string)
-                (fx- (bytevector-length data) 1)
-                (bytevector-length data)))
-          (bytevector-u64-native-set! array (fx+ at 32) param-unmodified)
-          (loop (cdr params) (fx+ at param-size))))))
-
+  ;; caller locks the rest. OpenSSL reads the array up to an entry whose key
+  ;; is null, which the extra zeroed entry is.
   (define (make-param-array params)
-    (let ([array (make-immobile-bytevector (fx* (fx+ (length params) 1) param-size) 0)])
-      (fill-params! array params)
+    (let* ([size (fx* (fx+ (length params) 1) (ftype-sizeof ossl-param))]
+           [array (make-immobile-bytevector size 0)]
+           [entries (make-ftype-pointer ossl-param (object->reference-address array))])
+      (let loop ([params params] [i 0])
+        (unless (null? params)
+          (let* ([p (car params)] [type (param-type p)] [data (param-data p)])
+            (ftype-set! ossl-param (key) entries i (object->reference-address (param-key p)))
+            (ftype-set! ossl-param (data-type) entries i type)
+            (ftype-set! ossl-param (data) entries i (object->reference-address data))
+            (ftype-set! ossl-param (data-size) entries i
+              (if (fx= type param-utf8-string)
+                  (fx- (bytevector-length data) 1)
+                  (bytevector-length data)))
+            (ftype-set! ossl-param (return-size) entries i param-unmodified)
+            (loop (cdr params) (fx+ i 1)))))
       array))
 
   (define (raise-libcrypto-error who)
@@ -413,8 +419,8 @@
   (define (digest-port a port)
     (define who 'digest-port)
     (check-algorithm who a)
-    (unless (and (input-port? port) (binary-port? port))
-      (assertion-violationf who "~s is not a binary input port" port))
+    (unless (and (input-port? port) (binary-port? port) (not (port-closed? port)))
+      (assertion-violationf who "~s is not an open binary input port" port))
     (digest-port-to-end who a port))
 
   (define (digest-file a path)
@@ -526,18 +532,18 @@
             (make-param iter-key param-unsigned-integer (c-integer 8 iterations))
             (make-param pkcs5-key param-integer (c-integer 4 1)))))
 
-  (define (digest=? a b)
+  (define (digest=? bv1 bv2)
     (define who 'digest=?)
-    (check-bytevector who "first argument" a)
-    (check-bytevector who "second argument" b)
-    (let ([n (bytevector-length a)])
-      (and (fx= n (bytevector-length b))
+    (check-bytevector who "first argument" bv1)
+    (check-bytevector who "second argument" bv2)
+    (let ([n (bytevector-length bv1)])
+      (and (fx= n (bytevector-length bv2))
            (fx= 0 (if (fx< n collect-safe-size)
-                      (crypto-memcmp a b n)
-                      (call-locked (list a b)
+                      (crypto-memcmp bv1 bv2 n)
+                      (call-locked (list bv1 bv2)
                         (lambda ()
-                          (crypto-memcmp/collect-safe (bytevector-address a 0) (bytevector-address b 0)
-                            n))))))))
+                          (crypto-memcmp/collect-safe (bytevector-address bv1 0)
+                            (bytevector-address bv2 0) n))))))))
 
   (record-writer (record-type-descriptor digest-algorithm)
     (lambda (a p wr)

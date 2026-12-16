@@ -79,5 +79,7 @@
   (check-raises (who-is? 'digest-port) (digest-port sha256 (open-string-input-port "text")))
   (check-raises (who-is? 'digest-port) (digest-port sha256 (let-values ([(port extract) (open-bytevector-output-port)]) port)))
   (check-raises (who-is? 'digest-port) (digest-port 'sha256 (open-bytevector-input-port (pattern 3))))
+  (check-raises (who-is? 'digest-port)
+    (digest-port sha256 (let ([port (open-bytevector-input-port (pattern 3))]) (close-port port) port)))
   (check-raises (who-is? 'digest-file) (digest-file sha256 'path))
   (check-raises (who-is? 'digest-file) (digest-file #f "/dev/null")))
