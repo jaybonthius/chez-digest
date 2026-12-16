@@ -65,7 +65,7 @@
 (ensure-directory directory)
 (printf "Load average at the start: ~a\n\n" (load-average))
 
-(printf "Each cell is the median of ~a processes, with the range; ns per call, and MB/s for 100 MiB.\n\n" repeats)
+(printf "Each cell is the median of ~a processes, with the range: ns per call and MB/s.\n\n" repeats)
 (printf "| row | algorithm | bytes | o2 ns | o3 ns | o2 MB/s | o3 MB/s |\n|---|---|--:|--:|--:|--:|--:|\n")
 (for-each
   (lambda (spec)
