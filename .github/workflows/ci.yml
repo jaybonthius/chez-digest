@@ -7,13 +7,17 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.runner }}
+    name: ${{ matrix.runner }}, OpenSSL ${{ matrix.openssl }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+        openssl: ['3']
+        include:
+          - runner: macos-26
+            openssl: '4'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,10 +29,20 @@ jobs:
           path: chez-test
       # macOS's own openssl program is LibreSSL's, which lacks the mac and
       # kdf commands the differential tests compare with.
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' && matrix.openssl == '3'
         run: |
           brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      # The library prefers openssl@3, so it must be gone for OpenSSL 4 to load.
+      - if: runner.os == 'macOS' && matrix.openssl == '4'
+        run: |
+          brew uninstall --ignore-dependencies openssl@3 || true
+          brew install openssl@4
+          echo "$(brew --prefix openssl@4)/bin" >> "$GITHUB_PATH"
+          for f in /opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib /usr/local/opt/openssl@3/lib/libcrypto.3.dylib; do
+            if [ -e "$f" ]; then echo "$f is still installed"; exit 1; fi
+          done
+          "$(brew --prefix openssl@4)/bin/openssl" version
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-digest
