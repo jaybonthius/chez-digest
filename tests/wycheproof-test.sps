@@ -1,3 +1,7 @@
+;;; tests/data/wycheproof: testvectors_v1/ of https://github.com/C2SP/wycheproof
+;;; at c0cfeee0654850a5f407628a00381e6e685227cd, each file gzipped; Apache-2.0,
+;;; tests/data/wycheproof/LICENSE.
+
 (import (chezscheme) (test) (digest) (vectors))
 
 (define (wycheproof name)

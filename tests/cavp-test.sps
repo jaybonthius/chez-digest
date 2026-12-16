@@ -1,3 +1,15 @@
+;;; tests/data/cavp: NIST CAVP byte-oriented test vectors, US government works
+;;; not subject to copyright, each .rsp file gzipped, from
+;;; https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/
+;;;   shs/shabytetestvectors.zip
+;;;     sha256 929ef80b7b3418aca026643f6f248815913b60e01741a44bba9e118067f4c9b8
+;;;   sha3/sha-3bytetestvectors.zip
+;;;     sha256 cd07701af2e47f5cc889d642528b4bf11f8b6eb55797c7307a96828ed8d8fc8c
+;;;   sha3/shakebytetestvectors.zip
+;;;     sha256 debfebc3157b3ceea002b84ca38476420389a3bf7e97dc5f53ea4689a16de4c7
+;;;   mac/hmactestvectors.zip
+;;;     sha256 418c3837d38f249d6668146bd0090db24dd3c02d2e6797e3de33860a387ae4bd
+
 (import (chezscheme) (test) (digest) (vectors))
 
 (define (cavp name) (read-rsp (string-append "tests/data/cavp/" name ".rsp.gz")))
