@@ -263,17 +263,22 @@
   ;; libcrypto corrupts its memory when two threads use one context, so an
   ;; operation takes the context out of its box and a second thread finds
   ;; it gone. Interrupts stay off until it is put back, so that no handler
-  ;; can escape and leave it out.
+  ;; can escape and leave it out. box-cas! can fail spuriously on a weak
+  ;; memory model such as arm64's, so a failure with the context still in
+  ;; the box is retried.
   (define (claim-address! who c)
     (disable-interrupts)
-    (let* ([b (digest-context-address-box c)] [address (unbox b)])
-      (if (and address (not (eqv? address 0)) (box-cas! b address #f))
-          address
-          (begin
-            (enable-interrupts)
-            (if (eqv? address 0)
-                (assertion-violationf who "~s is finished" c)
-                (assertion-violationf who "~s is in use by another thread" c))))))
+    (let ([b (digest-context-address-box c)])
+      (let retry ()
+        (let ([address (unbox b)])
+          (cond
+            [(and address (not (eqv? address 0)))
+             (if (box-cas! b address #f) address (retry))]
+            [else
+             (enable-interrupts)
+             (if (eqv? address 0)
+                 (assertion-violationf who "~s is finished" c)
+                 (assertion-violationf who "~s is in use by another thread" c))])))))
 
   (define (release-address! c address)
     (set-box! (digest-context-address-box c) address)
