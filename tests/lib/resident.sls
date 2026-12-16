@@ -1,13 +1,11 @@
 (library (resident)
-  (export resident-bytes-outside-heap peak-resident-bytes)
+  (export bytes-outside-heap peak-resident-bytes)
   (import (chezscheme))
 
-  (define getpid
+  (define getrusage
     (begin
       (load-shared-object #f)
-      (foreign-procedure "getpid" () int)))
-
-  (define getrusage (foreign-procedure "getrusage" (int u8*) int))
+      (foreign-procedure "getrusage" (int u8*) int)))
 
   (define rusage-self 0)
 
@@ -31,21 +29,14 @@
                (read (open-string-input-port (substring line (string-length name) (string-length line))))]
               [else (loop)]))))))
 
-  ;; macOS has no /proc, so there ps reports the resident size, in KiB.
-  (define (resident-bytes)
-    (* 1024
-       (if (file-exists? "/proc/self/status")
-           (status-kib "VmRSS:")
-           (let-values ([(to from errors pid)
-                         (open-process-ports (format "ps -o rss= -p ~a" (getpid))
-                           (buffer-mode block) (native-transcoder))])
-             (close-port to)
-             (let ([kib (read from)])
-               (close-port from)
-               (close-port errors)
-               kib)))))
-
   ;; Chez's heap settles at a size that depends on what ran before, which
-  ;; would hide or fake a leak of libcrypto's memory.
-  (define (resident-bytes-outside-heap)
-    (- (resident-bytes) (current-memory-bytes))))
+  ;; would hide or fake a leak of libcrypto's memory. macOS's malloc keeps
+  ;; pages it has freed resident, on Intel Macs tens of megabytes after a
+  ;; million contexts, so there the measure is what malloc has handed out
+  ;; and not had back: malloc_statistics_t's size_in_use, after an unsigned.
+  (define (bytes-outside-heap)
+    (if (file-exists? "/proc/self/status")
+        (- (* 1024 (status-kib "VmRSS:")) (current-memory-bytes))
+        (let ([stats (make-bytevector 32 0)])
+          ((foreign-procedure "malloc_zone_statistics" (uptr u8*) void) 0 stats)
+          (bytevector-u64-native-ref stats 8)))))

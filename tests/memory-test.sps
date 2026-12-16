@@ -11,10 +11,10 @@
     (do ([i 0 (fx+ i 1)]) ((fx= i n)) (thunk)))
   (run! 200000)
   (collect (collect-maximum-generation))
-  (let ([before (resident-bytes-outside-heap)])
+  (let ([before (bytes-outside-heap)])
     (run! 800000)
     (collect (collect-maximum-generation))
-    (- (resident-bytes-outside-heap) before)))
+    (- (bytes-outside-heap) before)))
 
 (define limit (* 4 1024 1024))
 

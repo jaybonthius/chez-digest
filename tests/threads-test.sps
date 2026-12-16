@@ -50,9 +50,14 @@
           (in-threads 8 (lambda () (do ([i 0 (fx+ i 1)] [r #f (everything)]) ((fx= i 5) r)))))))))
 
 ;; A step that starts a collection waits until every other thread stops in
-;; Scheme code or lets it collect, so the longest step is the longest wait
-;; the hashing causes. The step keeps what it allocates, since at
-;; optimize-level 3 Chez deletes an allocation whose value is unused.
+;; Scheme code or lets it collect, then collects, so its wait is the step
+;; less the collector's time; collecting the 96 MiB SHAKE outputs alone
+;; takes over 100 ms on macOS. A step with no collection waited for none.
+;; The step keeps what it allocates, since at optimize-level 3 Chez deletes
+;; an allocation whose value is unused.
+(define (time-ms t)
+  (+ (* 1000 (time-second t)) (quotient (time-nanosecond t) 1000000)))
+
 (define (longest-step-ms hash-once seconds)
   (let* ([done? (box #f)] [allocated (box #f)]
          [hasher (fork-thread
@@ -64,9 +69,17 @@
     (let ([end (+ (real-time) (* seconds 1000))])
       (let loop ([longest 0])
         (if (< (real-time) end)
-            (let ([start (real-time)])
+            (let ([start (real-time)]
+                  [collector-start (current-time 'time-collector-real)]
+                  [count (collections)])
               (set-box! allocated (make-bytevector 262144))
-              (loop (max longest (- (real-time) start))))
+              (loop
+                (if (= count (collections))
+                    longest
+                    (max longest
+                         (- (real-time) start
+                            (time-ms (time-difference (current-time 'time-collector-real)
+                                                      collector-start)))))))
             (begin
               (set-box! done? #t)
               (thread-join hasher)
@@ -122,9 +135,9 @@
       (digest-final! (make-digest-context sha256)))
     (round!)
     (round!)
-    (let ([before (resident-bytes-outside-heap)])
+    (let ([before (bytes-outside-heap)])
       (do ([i 0 (fx+ i 1)]) ((fx= i 5)) (round!))
-      (check-equal? '(#t) (list (< (- (resident-bytes-outside-heap) before) (* 4 1024 1024)))))))
+      (check-equal? '(#t) (list (< (- (bytes-outside-heap) before) (* 4 1024 1024)))))))
 
 ;; Freeing half a million HMAC contexts at once takes 80 ms, with every
 ;; other thread's collection waiting.
