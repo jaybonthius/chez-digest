@@ -7,18 +7,28 @@
       (load-shared-object #f)
       (foreign-procedure "getpid" () int)))
 
+  (define (status-kib name)
+    (call-with-input-file "/proc/self/status"
+      (lambda (p)
+        (let loop ()
+          (let ([line (get-line p)])
+            (cond
+              [(eof-object? line) (errorf 'resident-bytes "no ~a in /proc/self/status" name)]
+              [(and (fx> (string-length line) (string-length name))
+                    (string=? name (substring line 0 (string-length name))))
+               (read (open-string-input-port (substring line (string-length name) (string-length line))))]
+              [else (loop)]))))))
+
   ;; macOS has no /proc, so there ps reports the resident size, in KiB.
   (define (resident-bytes)
-    (if (file-exists? "/proc/self/statm")
-        (call-with-input-file "/proc/self/statm"
-          (lambda (p)
-            (read p)
-            (* (read p) 4096)))
-        (let-values ([(to from errors pid)
-                      (open-process-ports (format "ps -o rss= -p ~a" (getpid))
-                        (buffer-mode block) (native-transcoder))])
-          (close-port to)
-          (let ([kib (read from)])
-            (close-port from)
-            (close-port errors)
-            (* kib 1024))))))
+    (* 1024
+       (if (file-exists? "/proc/self/status")
+           (status-kib "VmRSS:")
+           (let-values ([(to from errors pid)
+                         (open-process-ports (format "ps -o rss= -p ~a" (getpid))
+                           (buffer-mode block) (native-transcoder))])
+             (close-port to)
+             (let ([kib (read from)])
+               (close-port from)
+               (close-port errors)
+               kib))))))
