@@ -1,11 +1,23 @@
 (library (resident)
-  (export resident-bytes-outside-heap)
+  (export resident-bytes-outside-heap peak-resident-bytes)
   (import (chezscheme))
 
   (define getpid
     (begin
       (load-shared-object #f)
       (foreign-procedure "getpid" () int)))
+
+  (define getrusage (foreign-procedure "getrusage" (int u8*) int))
+
+  (define rusage-self 0)
+
+  ;; ru_maxrss follows two struct timevals; Linux counts it in KiB, macOS in
+  ;; bytes.
+  (define (peak-resident-bytes)
+    (let ([usage (make-bytevector 256 0)])
+      (getrusage rusage-self usage)
+      (let ([peak (bytevector-s64-native-ref usage 32)])
+        (if (file-exists? "/proc/self/status") (* 1024 peak) peak))))
 
   (define (status-kib name)
     (call-with-input-file "/proc/self/status"
