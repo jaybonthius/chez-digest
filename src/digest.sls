@@ -16,9 +16,9 @@
 
   ;; A plain foreign call holds up every other thread's collection until it
   ;; returns. From this size on, a call lets other threads collect, with its
-  ;; bytevectors locked in place, which costs about 140 ns more per call: 2%
+  ;; bytevectors locked in place, which costs about 150 ns more per call: 2%
   ;; of SHA-256's time at 16 KiB, where SHA3-512, the slowest, holds a plain
-  ;; call for 46 microseconds.
+  ;; call for under 50 microseconds.
   (define collect-safe-size 16384)
 
   (define port-buffer-size 65536)
