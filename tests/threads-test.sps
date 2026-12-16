@@ -6,20 +6,31 @@
       (bytevector-u8-set! bv i (fxand (fx+ (fx* i 13) seed) #xff)))))
 
 (define (in-threads count thunk)
-  (let ([m (make-mutex)] [done (make-condition)] [results '()])
-    (do ([i 0 (fx+ i 1)]) ((fx= i count))
-      (fork-thread
-        (lambda ()
-          (let ([result (guard (c [#t c]) (thunk))])
-            (with-mutex m
-              (set! results (cons result results))
-              (condition-signal done))))))
-    (with-mutex m
-      (let wait ()
-        (unless (fx= (length results) count)
-          (condition-wait done m)
-          (wait))))
-    results))
+  (let* ([results (make-vector count)]
+         [threads (map (lambda (i)
+                         (fork-thread
+                           (lambda () (vector-set! results i (guard (c [#t c]) (thunk))))))
+                       (iota count))])
+    (for-each thread-join threads)
+    (vector->list results)))
+
+;; A test that calls collect must first join every thread it forked: collect
+;; raises while another thread is still active.
+(define (while-collecting pause thunk)
+  (let* ([stop? (box #f)]
+         [collector (fork-thread
+                      (lambda ()
+                        (let loop ()
+                          (unless (unbox stop?)
+                            (collect-rendezvous)
+                            (when pause (sleep pause))
+                            (loop)))))])
+    (dynamic-wind
+      void
+      thunk
+      (lambda ()
+        (set-box! stop? #t)
+        (thread-join collector)))))
 
 (define (everything)
   (let ([bv (pattern 70000 1)] [key (pattern 40 2)])
@@ -32,31 +43,24 @@
               (digest-final! (digest-copy c)))))))
 
 (test "threads sharing the algorithms agree with one thread, collecting all the while"
-  (let ([expected (everything)] [stop? (box #f)])
-    (fork-thread
-      (lambda ()
-        (let loop ()
-          (unless (unbox stop?)
-            (collect-rendezvous)
-            (sleep (make-time 'time-duration 1000000 0))
-            (loop)))))
-    (let ([results (in-threads 8 (lambda () (do ([i 0 (fx+ i 1)] [r #f (everything)]) ((fx= i 5) r))))])
-      (set-box! stop? #t)
-      (check-equal? (make-list 8 expected) results))))
+  (let ([expected (everything)])
+    (check-equal? (make-list 8 expected)
+      (while-collecting (make-time 'time-duration 1000000 0)
+        (lambda ()
+          (in-threads 8 (lambda () (do ([i 0 (fx+ i 1)] [r #f (everything)]) ((fx= i 5) r)))))))))
 
 ;; A step that starts a collection waits until every other thread stops in
 ;; Scheme code or lets it collect, so the longest step is the longest wait
 ;; the hashing causes. The step keeps what it allocates, since at
 ;; optimize-level 3 Chez deletes an allocation whose value is unused.
 (define (longest-step-ms hash-once seconds)
-  (let ([done? (box #f)] [finished (box #f)] [allocated (box #f)])
-    (fork-thread
-      (lambda ()
-        (let loop ()
-          (unless (unbox done?)
-            (hash-once)
-            (loop)))
-        (set-box! finished #t)))
+  (let* ([done? (box #f)] [allocated (box #f)]
+         [hasher (fork-thread
+                   (lambda ()
+                     (let loop ()
+                       (unless (unbox done?)
+                         (hash-once)
+                         (loop)))))])
     (let ([end (+ (real-time) (* seconds 1000))])
       (let loop ([longest 0])
         (if (< (real-time) end)
@@ -65,7 +69,7 @@
               (loop (max longest (- (real-time) start))))
             (begin
               (set-box! done? #t)
-              (let wait () (unless (unbox finished) (sleep (make-time 'time-duration 1000000 0)) (wait)))
+              (thread-join hasher)
               longest))))))
 
 ;; In a plain call, the SHA3-512 cases and the SHAKE outputs would hold
@@ -91,19 +95,14 @@
 ;; On arm64 a compare-and-set fails without cause when the processor loses
 ;; its reservation, as a thread switch can make it do.
 (test "one thread's updates never find its context in use, collecting all the while"
-  (let ([stop? (box #f)] [bv (pattern 1000000 8)] [c (make-digest-context sha256)])
-    (fork-thread
-      (lambda ()
-        (let loop ()
-          (unless (unbox stop?)
-            (collect-rendezvous)
-            (loop)))))
-    (let ([raised (guard (e [(assertion-violation? e) (condition-message e)])
-                    (do ([i 0 (fx+ i 1)]) ((fx= i 1000000) #f)
-                      (digest-update! c bv i (fx+ i 1))))])
-      (set-box! stop? #t)
-      (check-equal? #f raised)
-      (check-equal? (digest sha256 bv) (digest-final! c)))))
+  (let ([bv (pattern 1000000 8)] [c (make-digest-context sha256)])
+    (check-equal? #f
+      (while-collecting #f
+        (lambda ()
+          (guard (e [(assertion-violation? e) (condition-message e)])
+            (do ([i 0 (fx+ i 1)]) ((fx= i 1000000) #f)
+              (digest-update! c bv i (fx+ i 1)))))))
+    (check-equal? (digest sha256 bv) (digest-final! c))))
 
 ;; The contexts are made on one thread and dropped when it ends; the main
 ;; thread frees them when it next makes a context. Each round's contexts
