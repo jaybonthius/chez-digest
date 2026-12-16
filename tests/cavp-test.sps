@@ -48,8 +48,7 @@
           (check-equal? expected (digest-as-range a bv))
           (loop (cdr groups) (fx+ (fxmodulo (fx* seed 13) 197) 1)))))))
 
-;; SHAVS 6.4: each of the hundred checkpoints hashes the last three digests
-;; joined, a thousand times over, starting from three copies of the seed.
+;; SHAVS 6.4.
 (define (check-sha2-monte a name)
   (let* ([groups (cavp name)] [seed (hex->bytevector (rsp-ref (car groups) "Seed"))] [size (bytevector-length seed)])
     (check-equal? 100 (length (cdr groups)))
@@ -66,7 +65,7 @@
                 (bytevector-copy! m2 0 m (fx* 2 size) size)
                 (inner (fx+ i 1) m1 m2 (digest a m)))))))))
 
-;; SHA3VS 6.2.3: each checkpoint hashes the previous digest a thousand times.
+;; SHA3VS 6.2.3.
 (define (check-sha3-monte a name)
   (let ([groups (cavp name)])
     (check-equal? 100 (length (cdr groups)))
@@ -77,8 +76,7 @@
           (check-equal? (hex->bytevector (rsp-ref (car checkpoints) "MD")) md)
           (loop (cdr checkpoints) md))))))
 
-;; SHA3VS 6.3.3: each SHAKE input is the leftmost 16 bytes of the previous
-;; output, zero-padded, and each output's size comes from its last 16 bits.
+;; SHA3VS 6.3.3.
 (define (check-shake-monte make-shake name)
   (let* ([groups (cavp name)]
          [first (car groups)]

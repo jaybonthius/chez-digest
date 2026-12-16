@@ -29,8 +29,7 @@
     (hex "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982")
     (digest blake2s-256 (text "abc"))))
 
-;; RFC 4231, section 4: key, data, then HMAC-SHA-224, -256, -384 and -512.
-;; Test case 5 gives each tag's first 16 bytes.
+;; RFC 4231, section 4. Test case 5 gives each tag's first 16 bytes.
 (define rfc4231
   (list
     (list (make-bytevector 20 #x0b) (text "Hi There")
@@ -82,9 +81,8 @@
           (cddr entry))))
     rfc4231))
 
-;; RFC 5869, appendix A: algorithm, key, salt, info, size, PRK, OKM. Test
-;; case 7 leaves the salt out, which section 2.2 makes HashLen zero bytes;
-;; an empty salt is the same HMAC key.
+;; RFC 5869, appendix A. Test case 7 leaves the salt out, which section 2.2
+;; makes HashLen zero bytes; an empty salt is the same HMAC key.
 (define rfc5869
   (list
     (list sha256 (make-bytevector 22 #x0b) (counting 0 12) (counting #xf0 #xf9) 42
@@ -125,7 +123,7 @@
     (check-equal? (hex (list-ref entry 5)) (hkdf-extract sha1 (list-ref entry 1) (make-bytevector 20 0)))))
 
 ;; RFC 6070, section 2, for PBKDF2-HMAC-SHA1, and RFC 7914, section 11, for
-;; PBKDF2-HMAC-SHA-256: algorithm, password, salt, iterations, derived key.
+;; PBKDF2-HMAC-SHA-256.
 (define pbkdf2-cases
   (list
     (list sha1 (text "password") (text "salt") 1 "0c60c80f961f0e71f3a9b524af6012062fe037a6")

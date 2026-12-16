@@ -19,8 +19,6 @@
 (define key (make-bytevector 32 7))
 (define slice 1048576)
 
-;; The binding at its barest: libcrypto's one-shot call on an algorithm
-;; fetched once, with no argument checks.
 (define bare-md (evp-md-fetch 0 "SHA2-256" 0))
 
 (define (incremental)

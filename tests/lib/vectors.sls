@@ -1,7 +1,7 @@
 (library (vectors)
   (export hex->bytevector bytevector->hex bytevector-prefix
     read-rsp rsp-ref read-json json-ref
-    all-algorithms fixed-size-algorithms algorithm-named)
+    all-algorithms fixed-size-algorithms)
   (import (chezscheme) (digest))
 
   (define (hex->bytevector s)
@@ -40,9 +40,6 @@
          (cons (trim (substring s 0 i)) (trim (substring s (fx+ i 1) (string-length s))))]
         [else (loop (fx+ i 1))])))
 
-  ;; A CAVP response file is blank-line separated groups of "name = value"
-  ;; lines, under "[name = value]" lines that hold for the groups after them.
-  ;; Each group is returned as one association list, its own fields first.
   (define (read-rsp path)
     (call-with-port (open-data path)
       (lambda (p)
@@ -162,8 +159,4 @@
           sha3-224 sha3-256 sha3-384 sha3-512 blake2b-512 blake2s-256))
 
   (define all-algorithms
-    (append fixed-size-algorithms (list (shake128 32) (shake256 64))))
-
-  (define (algorithm-named name)
-    (or (find (lambda (a) (eq? (digest-algorithm-name a) name)) all-algorithms)
-        (errorf 'algorithm-named "no algorithm ~s" name))))
+    (append fixed-size-algorithms (list (shake128 32) (shake256 64)))))
