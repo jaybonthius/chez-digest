@@ -16,7 +16,13 @@
       (check (contains? message "found no libcrypto to load"))
       (for-each (lambda (name) (check (contains? message name))) names))))
 
+(define c-libraries '("libc.so.6" "/usr/lib/libSystem.B.dylib"))
+(define other-libraries '("libm.so.6" "/usr/lib/libc++.1.dylib"))
+
 (test "the first name that loads is the one loaded"
-  (check (> (open-first-shared-object 'digest
-              '("libchez-digest-nonesuch.so.3" "libc.so.6" "/usr/lib/libSystem.B.dylib"))
-            0)))
+  (let ([c-library (open-first-shared-object 'digest c-libraries)]
+        [other-library (open-first-shared-object 'digest other-libraries)])
+    (check (not (= c-library other-library)))
+    (check-equal? c-library
+      (open-first-shared-object 'digest
+        (append '("libchez-digest-nonesuch.so.3") c-libraries other-libraries)))))
