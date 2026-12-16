@@ -1,5 +1,5 @@
 (library (resident)
-  (export resident-bytes)
+  (export resident-bytes-outside-heap)
   (import (chezscheme))
 
   (define getpid
@@ -31,4 +31,9 @@
              (let ([kib (read from)])
                (close-port from)
                (close-port errors)
-               kib))))))
+               kib)))))
+
+  ;; Chez's heap settles at a size that depends on what ran before, which
+  ;; would hide or fake a leak of libcrypto's memory.
+  (define (resident-bytes-outside-heap)
+    (- (resident-bytes) (current-memory-bytes))))

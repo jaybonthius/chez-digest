@@ -1,4 +1,5 @@
-(import (chezscheme) (test) (digest) (vectors))
+(import (chezscheme) (test) (digest) (vectors)
+  (only (digest libcrypto) evp-md-fetch libcrypto-error-reason))
 
 (define (pattern n seed)
   (let ([bv (make-bytevector n)])
@@ -113,6 +114,31 @@
     (for-each
       (lambda (size) (check-equal? (bytevector-prefix long size) (pbkdf2 sha256 (pattern 5 1) (pattern 16 2) 100 size)))
       '(1 31 32 33 64 199))))
+
+;; RFC 5869 sets no limit on info; OpenSSL 3.0 refuses more than 32,768
+;; bytes and later releases accept it.
+(test "HKDF's info runs to 32,768 bytes"
+  (let ([key (pattern 20 12)] [salt (pattern 16 13)] [info (pattern 32768 14)] [longer (pattern 32769 14)])
+    (for-each
+      (lambda (a)
+        (let ([prk (hkdf-extract a key salt)])
+          (check-equal? (expand-by-definition a prk info 40) (hkdf-expand a prk info 40))
+          (check-equal? (expand-by-definition a prk info 40) (hkdf a key salt info 40))
+          (check-raises (who-is? 'hkdf-expand) (hkdf-expand a prk longer 40))
+          (check-raises (who-is? 'hkdf) (hkdf a key salt longer 40))))
+      (list sha1 sha256 sha512))))
+
+;; libcrypto's error queue is the thread's, shared with every other caller.
+(test "a derivation starts with an empty error queue"
+  (for-each
+    (lambda (derive)
+      (evp-md-fetch 0 "NO-SUCH-DIGEST" 0)
+      (derive)
+      (check-equal? #f (libcrypto-error-reason)))
+    (list (lambda () (hkdf sha256 (pattern 5 1) (pattern 5 2) (pattern 5 3) 32))
+          (lambda () (hkdf-extract sha256 (pattern 5 1) (pattern 5 2)))
+          (lambda () (hkdf-expand sha256 (pattern 32 1) (pattern 5 3) 32))
+          (lambda () (pbkdf2 sha256 (pattern 5 1) (pattern 5 2) 2 32)))))
 
 ;; RFC 8018 section 5.2: the iteration count is a positive integer and the
 ;; size at most (2^32 - 1) times the hash's size.

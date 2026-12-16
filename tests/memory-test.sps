@@ -3,20 +3,20 @@
 (define bv (make-bytevector 64 1))
 (define key (make-bytevector 32 2))
 
-;; Resident memory after the first fifth of the iterations and after all of
-;; them: libcrypto's memory for the four fifths in between would be tens of
+;; Measured after the first fifth of the iterations and after all of them:
+;; libcrypto's memory for the four fifths in between would be tens of
 ;; megabytes if any of it were kept.
 (define (growth-over-a-million! thunk)
   (define (run! n)
     (do ([i 0 (fx+ i 1)]) ((fx= i n)) (thunk)))
   (run! 200000)
   (collect (collect-maximum-generation))
-  (let ([before (resident-bytes)])
+  (let ([before (resident-bytes-outside-heap)])
     (run! 800000)
     (collect (collect-maximum-generation))
-    (- (resident-bytes) before)))
+    (- (resident-bytes-outside-heap) before)))
 
-(define limit (* 16 1024 1024))
+(define limit (* 4 1024 1024))
 
 (define (check-flat thunk)
   (check-equal? '(#t) (list (< (growth-over-a-million! thunk) limit))))

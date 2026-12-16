@@ -56,6 +56,14 @@
   (check-equal? "#<digest-context sha256>" (format "~s" (make-digest-context sha256)))
   (check-equal? "#<digest-context hmac-sha256>" (format "~s" (make-hmac-context sha256 (make-bytevector 3)))))
 
+(test "a context's algorithm"
+  (check-equal? sha256 (digest-context-algorithm (make-digest-context sha256)))
+  (check-equal? blake2s-256 (digest-context-algorithm (make-hmac-context blake2s-256 (make-bytevector 3))))
+  (let ([c (make-digest-context (shake256 77))])
+    (check-equal? 77 (digest-algorithm-size (digest-context-algorithm c)))
+    (check-equal? 77 (digest-algorithm-size (digest-context-algorithm (digest-copy c)))))
+  (check-raises (who-is? 'digest-context-algorithm) (digest-context-algorithm sha256)))
+
 (test "algorithms and contexts are their own types"
   (for-each (lambda (a) (check (digest-algorithm? a)) (check (digest-algorithm-available? a)))
     all-algorithms)
@@ -154,14 +162,14 @@
     (check-equal? (make-bytevector 0) (digest (shake256 0) bv))
     (for-each
       (lambda (make-shake)
-        (let ([long (digest (make-shake 1000) bv)])
+        (let ([long (digest (make-shake 100000) bv)])
           (for-each
             (lambda (n)
               (check-equal? (bytevector-prefix long n) (digest (make-shake n) bv))
               (let ([c (make-digest-context (make-shake n))])
                 (digest-update! c bv)
                 (check-equal? (bytevector-prefix long n) (digest-final! c))))
-            '(1 15 16 17 31 32 33 64 136 167 168 169 337 999))))
+            '(1 15 16 17 31 32 33 64 136 167 168 169 337 999 16383 16384 16385 99999))))
       (list shake128 shake256))
     (check-raises (who-is? 'shake128) (shake128 -1))
     (check-raises (who-is? 'shake256) (shake256 1.0))

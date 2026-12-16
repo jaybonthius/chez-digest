@@ -44,9 +44,9 @@
       (set-box! stop? #t)
       (check-equal? (make-list 8 expected) results))))
 
-;; This thread allocates in steps and records its longest step, which
-;; includes any wait for a collection, while another thread hashes a large
-;; input over and over.
+;; A step that starts a collection waits until every other thread stops in
+;; Scheme code or lets it collect, so the longest step is the longest wait
+;; the hashing causes.
 (define (longest-step-ms hash-once seconds)
   (let ([done? (box #f)] [finished (box #f)])
     (fork-thread
@@ -67,16 +67,20 @@
               (let wait () (unless (unbox finished) (sleep (make-time 'time-duration 1000000 0)) (wait)))
               longest))))))
 
-(test "collections go on while a large input is hashed"
-  (let* ([big (pattern (* 64 1024 1024) 3)] [key (pattern 32 4)] [same (bytevector-copy big)])
+;; Each case would hold collections up for over 100 ms in a plain call:
+;; SHA3-512 takes 200 ms for 64 MiB.
+(test "collections go on while a large input or output is hashed"
+  (let* ([n (* 64 1024 1024)] [big (pattern n 3)] [key (pattern 32 4)] [same (bytevector-copy big)])
     (for-each
       (lambda (hash-once)
         (check-equal? '(#t) (list (< (longest-step-ms hash-once 1) 100))))
       (list (lambda () (digest sha256 big))
             (lambda () (digest sha3-512 big))
             (lambda () (digest (shake256 64) big))
-            (lambda () (hmac sha512 key big))
-            (lambda () (let ([c (make-digest-context sha1)]) (digest-update! c big 1 (bytevector-length big)) (digest-final! c)))
+            (lambda () (digest (shake256 n) key))
+            (lambda () (let ([c (make-digest-context (shake128 n))]) (digest-update! c key) (digest-final! c)))
+            (lambda () (hmac sha3-512 key big))
+            (lambda () (let ([c (make-digest-context sha3-512)]) (digest-update! c big 1 n) (digest-final! c)))
             (lambda () (digest-port blake2b-512 (open-bytevector-input-port big)))
             (lambda () (digest=? big same))
             (lambda () (pbkdf2 sha256 key key 2000000 32))))))
@@ -99,6 +103,48 @@
       (digest-final! (make-digest-context sha256)))
     (round!)
     (round!)
-    (let ([before (resident-bytes)])
+    (let ([before (resident-bytes-outside-heap)])
       (do ([i 0 (fx+ i 1)]) ((fx= i 5)) (round!))
-      (check-equal? '(#t) (list (< (- (resident-bytes) before) (* 20 1024 1024)))))))
+      (check-equal? '(#t) (list (< (- (resident-bytes-outside-heap) before) (* 4 1024 1024)))))))
+
+;; Freeing half a million HMAC contexts at once takes 80 ms, with every
+;; other thread's collection waiting.
+(test "a backlog of dropped contexts is freed a little at a time"
+  (let ([key (pattern 32 7)])
+    (let loop ([i 0] [kept '()])
+      (when (fx< i 500000)
+        (loop (fx+ i 1) (cons (make-hmac-context sha256 key) kept)))))
+  (collect (collect-maximum-generation))
+  (let ([start (real-time)])
+    (make-digest-context sha256)
+    (check-equal? '(#t) (list (< (- (real-time) start) 20)))))
+
+(define (raised thunk)
+  (guard (c [(assertion-violation? c) (list (condition-who c) (condition-message c))])
+    (thunk)
+    #f))
+
+(define in-use "~s is in use by another thread")
+
+;; SHA3-512 on 64 MiB keeps the first thread in one call for 200 ms; the
+;; second thread tries the context 20 ms into it.
+(test "a context in use on one thread raises on another, and is usable once it is free"
+  (let* ([big (pattern (* 64 1024 1024) 6)] [c (make-digest-context sha3-512)]
+         [started (box #f)] [finished (box #f)])
+    (fork-thread
+      (lambda ()
+        (set-box! started #t)
+        (set-box! finished (or (raised (lambda () (digest-update! c big))) 'updated))))
+    (let wait () (unless (unbox started) (wait)))
+    (sleep (make-time 'time-duration 20000000 0))
+    (check-equal? (list 'digest-update! in-use) (raised (lambda () (digest-update! c big 0 0))))
+    (check-equal? (list 'digest-copy in-use) (raised (lambda () (digest-copy c))))
+    (check-equal? (list 'digest-final! in-use) (raised (lambda () (digest-final! c))))
+    (let wait ()
+      (unless (unbox finished)
+        (sleep (make-time 'time-duration 1000000 0))
+        (wait)))
+    (check-equal? 'updated (unbox finished))
+    (check-equal? '(digest-update! "~s to ~s is not a range of a bytevector of length ~s")
+      (raised (lambda () (digest-update! c big 2 1))))
+    (check-equal? (digest sha3-512 big) (digest-final! c))))

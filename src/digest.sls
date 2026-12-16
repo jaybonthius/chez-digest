@@ -7,7 +7,8 @@
 
     digest digest-port digest-file
 
-    make-digest-context make-hmac-context digest-context? digest-update! digest-copy digest-final!
+    make-digest-context make-hmac-context digest-context? digest-context-algorithm
+    digest-update! digest-copy digest-final!
 
     hmac hkdf hkdf-extract hkdf-expand pbkdf2
 
@@ -15,11 +16,25 @@
   (import (chezscheme) (digest libcrypto))
 
   ;; A plain foreign call holds up every other thread's collection until it
-  ;; returns. From this size on, a call lets other threads collect, with its
-  ;; bytevectors locked in place, which costs about 150 ns more per call: 2%
-  ;; of SHA-256's time at 16 KiB, where SHA3-512, the slowest, holds a plain
-  ;; call for under 50 microseconds.
+  ;; returns. From this size of input, or of SHAKE's output, on, a call lets
+  ;; other threads collect, with its bytevectors locked in place, which costs
+  ;; about 150 ns more per call: 2% of SHA-256's time at 16 KiB, where
+  ;; SHA3-512, the slowest, holds a plain call for under 50 microseconds.
   (define collect-safe-size 16384)
+
+  ;; libcrypto holds HMAC key lengths, PBKDF2's salt length and PBKDF2's
+  ;; output size in a C int; a longer one wraps and gives a wrong result or
+  ;; a crash.
+  (define libcrypto-int-limit (- (expt 2 31) 1))
+
+  ;; OpenSSL 3.0 refuses a longer HKDF info, where later releases accept it;
+  ;; refusing it on every libcrypto gives one answer everywhere.
+  (define hkdf-info-limit 32768)
+
+  ;; Freeing a context takes about 160 ns with interrupts off, so a call
+  ;; frees a bounded number and a backlog of dropped contexts never holds up
+  ;; other threads' collections for long.
+  (define contexts-freed-per-call 256)
 
   (define port-buffer-size 65536)
 
@@ -193,6 +208,10 @@
     (unless (and (fixnum? size) (fx<= 0 size limit))
       (assertion-violationf who "~s is not a size from 0 to ~s" size limit)))
 
+  (define (check-length who what bv limit)
+    (unless (fx<= (bytevector-length bv) limit)
+      (assertion-violationf who "the ~a is longer than libcrypto's limit of ~s bytes" what limit)))
+
   ;; Interrupts stay off from the lock to the unlock: a handler that escaped
   ;; between them would leave the bytevectors locked for good.
   (define (call-locked bytevectors call)
@@ -205,8 +224,10 @@
   (define (bytevector-address bv start)
     (+ (object->reference-address bv) start))
 
+  ;; The box holds libcrypto's context, 0 once finished, or #f while an
+  ;; operation holds it.
   (define-record-type (digest-context make-context-record digest-context?) (nongenerative) (sealed #t)
-    (fields algorithm hmac? (mutable address)))
+    (fields (immutable algorithm context-algorithm) hmac? address-box))
 
   (define (free-context-address! hmac? address)
     (if hmac? (evp-mac-ctx-free address) (evp-md-ctx-free address)))
@@ -222,21 +243,42 @@
   (define (free-dropped-contexts!)
     (with-interrupts-disabled
       (when (mutex-acquire dropped-contexts-mutex #f)
-        (let loop ()
-          (let ([c (dropped-contexts)])
-            (when c
-              (let ([address (digest-context-address c)])
-                (unless (= address 0)
-                  (free-context-address! (digest-context-hmac? c) address)))
-              (loop))))
+        (let loop ([n 0])
+          (when (fx< n contexts-freed-per-call)
+            (let ([c (dropped-contexts)])
+              (when c
+                (let ([address (unbox (digest-context-address-box c))])
+                  (unless (eqv? address 0)
+                    (free-context-address! (digest-context-hmac? c) address)))
+                (loop (fx+ n 1))))))
         (mutex-release dropped-contexts-mutex))))
 
   ;; Called with interrupts off, so that libcrypto's context is owned by a
   ;; guarded record before a handler could escape and leak it.
   (define (guarded-context a hmac? address)
-    (let ([c (make-context-record a hmac? address)])
+    (let ([c (make-context-record a hmac? (box address))])
       (dropped-contexts c)
       c))
+
+  ;; libcrypto corrupts its memory when two threads use one context, so an
+  ;; operation takes the context out of its box and a second thread finds
+  ;; it gone. Interrupts stay off until it is put back, so that no handler
+  ;; can escape and leave it out.
+  (define (claim-address! who c)
+    (disable-interrupts)
+    (let* ([b (digest-context-address-box c)] [address (unbox b)])
+      (if (and address (not (eqv? address 0)) (box-cas! b address #f))
+          address
+          (begin
+            (enable-interrupts)
+            (if (eqv? address 0)
+                (assertion-violationf who "~s is finished" c)
+                (assertion-violationf who "~s is in use by another thread" c))))))
+
+  (define (release-address! c address)
+    (set-box! (digest-context-address-box c) address)
+    (enable-interrupts)
+    (keep-live c))
 
   ;; Failures return 0 rather than raise, so that a caller can free
   ;; libcrypto's context first.
@@ -272,10 +314,14 @@
                   (evp-digest-update/collect-safe address (bytevector-address bv start) n)))))))
 
   (define (final-address hmac? a address out)
-    (cond
-      [hmac? (evp-mac-final address out 0 (bytevector-length out))]
-      [(digest-algorithm-extendable? a) (evp-digest-final-xof address out (bytevector-length out))]
-      [else (evp-digest-final-ex address out 0)]))
+    (let ([n (bytevector-length out)])
+      (cond
+        [hmac? (evp-mac-final address out 0 n)]
+        [(not (digest-algorithm-extendable? a)) (evp-digest-final-ex address out 0)]
+        [(fx< n collect-safe-size) (evp-digest-final-xof address out n)]
+        [else
+         (call-locked (list out)
+           (lambda () (evp-digest-final-xof/collect-safe address (bytevector-address out 0) n)))])))
 
   (define (new-address a key)
     (if key (new-hmac-address a key) (new-digest-address a)))
@@ -288,18 +334,18 @@
         (raise-libcrypto-error who)))
 
   (define (update! who c bv start end)
-    (unless (fx= 1 (update-address (digest-context-hmac? c) (digest-context-address c) bv start end))
-      (raise-libcrypto-error who))
-    (keep-live c))
+    (let* ([address (claim-address! who c)]
+           [ok (update-address (digest-context-hmac? c) address bv start end)])
+      (release-address! c address)
+      (unless (fx= ok 1) (raise-libcrypto-error who))))
 
   (define (final! who c)
-    (let* ([out (make-bytevector (digest-algorithm-size (digest-context-algorithm c)))]
-           [ok (with-interrupts-disabled
-                 (let ([address (digest-context-address c)] [hmac? (digest-context-hmac? c)])
-                   (digest-context-address-set! c 0)
-                   (let ([ok (final-address hmac? (digest-context-algorithm c) address out)])
-                     (free-context-address! hmac? address)
-                     ok)))])
+    (let* ([out (make-bytevector (digest-algorithm-size (context-algorithm c)))]
+           [hmac? (digest-context-hmac? c)]
+           [address (claim-address! who c)]
+           [ok (final-address hmac? (context-algorithm c) address out)])
+      (free-context-address! hmac? address)
+      (release-address! c 0)
       (unless (fx= ok 1) (raise-libcrypto-error who))
       out))
 
@@ -323,9 +369,7 @@
 
   (define (check-context who c)
     (unless (digest-context? c)
-      (assertion-violationf who "~s is not a digest context" c))
-    (when (= (digest-context-address c) 0)
-      (assertion-violationf who "~s is finished" c)))
+      (assertion-violationf who "~s is not a digest context" c)))
 
   (define (make-digest-context a)
     (define who 'make-digest-context)
@@ -336,6 +380,7 @@
     (define who 'make-hmac-context)
     (check-hmac who a)
     (check-bytevector who "key" key)
+    (check-length who "key" key libcrypto-int-limit)
     (new-context who a key))
 
   (define digest-update!
@@ -354,20 +399,23 @@
     (define who 'digest-copy)
     (check-context who c)
     (free-dropped-contexts!)
-    (let* ([a (digest-context-algorithm c)]
-           [context (digest-context-address c)]
-           [copy (with-interrupts-disabled
-                   (if (digest-context-hmac? c)
-                       (let ([address (evp-mac-ctx-dup context)])
-                         (and (not (= address 0)) (guarded-context a #t address)))
-                       (let ([address (evp-md-ctx-new)])
-                         (cond
-                           [(= address 0) #f]
-                           [(fx= 1 (evp-md-ctx-copy-ex address context))
-                            (guarded-context a #f address)]
-                           [else (evp-md-ctx-free address) #f]))))])
-      (keep-live c)
+    (let* ([a (context-algorithm c)]
+           [context (claim-address! who c)]
+           [copy (if (digest-context-hmac? c)
+                     (let ([address (evp-mac-ctx-dup context)])
+                       (and (not (= address 0)) (guarded-context a #t address)))
+                     (let ([address (evp-md-ctx-new)])
+                       (cond
+                         [(= address 0) #f]
+                         [(fx= 1 (evp-md-ctx-copy-ex address context))
+                          (guarded-context a #f address)]
+                         [else (evp-md-ctx-free address) #f])))])
+      (release-address! c context)
       (or copy (raise-libcrypto-error who))))
+
+  (define (digest-context-algorithm c)
+    (check-context 'digest-context-algorithm c)
+    (context-algorithm c))
 
   (define (digest-final! c)
     (define who 'digest-final!)
@@ -443,14 +491,19 @@
        (define who 'hmac)
        (check-hmac who a)
        (check-bytevector who "key" key)
+       (check-length who "key" key libcrypto-int-limit)
        (check-bytevector who "data" bv)
        (check-range who bv start end)
        (once who a key bv start end)]))
 
+  ;; libcrypto's error queue is per thread and shared with every other user
+  ;; of libcrypto in the process, so an error another caller left unread
+  ;; would otherwise be reported as this call's reason.
   (define (derive who kdf size params)
     (let* ([out (make-bytevector size)]
            [ok (call-locked (cons out (map param-data params))
                  (lambda ()
+                   (clear-libcrypto-errors!)
                    (let ([array (make-param-array params)] [context (evp-kdf-ctx-new kdf)])
                      (if (= context 0)
                          0
@@ -476,7 +529,9 @@
     (check-kdf who evp-hkdf "HKDF")
     (check-bytevector who "key" key)
     (check-bytevector who "salt" salt)
+    (check-length who "salt" salt libcrypto-int-limit)
     (check-bytevector who "info" info)
+    (check-length who "info" info hkdf-info-limit)
     (check-size who size (fx* 255 (digest-algorithm-size a)))
     ;; RFC 5869 defines a size of 0, as the empty string; libcrypto refuses it.
     (if (fx= size 0)
@@ -493,6 +548,7 @@
     (check-kdf who evp-hkdf "HKDF")
     (check-bytevector who "key" key)
     (check-bytevector who "salt" salt)
+    (check-length who "salt" salt libcrypto-int-limit)
     (derive who evp-hkdf (digest-algorithm-size a)
       (cons* (make-param key-key param-octet-string key)
              (make-param salt-key param-octet-string salt)
@@ -503,7 +559,9 @@
     (check-fixed-size who a)
     (check-kdf who evp-hkdf "HKDF")
     (check-bytevector who "pseudorandom key" prk)
+    (check-length who "pseudorandom key" prk libcrypto-int-limit)
     (check-bytevector who "info" info)
+    (check-length who "info" info hkdf-info-limit)
     (check-size who size (fx* 255 (digest-algorithm-size a)))
     (if (fx= size 0)
         (make-bytevector 0)
@@ -517,12 +575,15 @@
     (check-fixed-size who a)
     (check-kdf who evp-pbkdf2 "PBKDF2")
     (check-bytevector who "password" password)
+    (check-length who "password" password libcrypto-int-limit)
     (check-bytevector who "salt" salt)
+    (check-length who "salt" salt libcrypto-int-limit)
     (unless (and (fixnum? iterations) (fx> iterations 0))
       (assertion-violationf who "~s is not a positive fixnum" iterations))
-    (let ([limit (* (- (expt 2 32) 1) (digest-algorithm-size a))])
-      (unless (and (fixnum? size) (fx> size 0) (<= size limit))
-        (assertion-violationf who "~s is not a size from 1 to ~s" size limit)))
+    ;; RFC 8018's limit, (2^32 - 1) times the hash's size, is above
+    ;; libcrypto's for every hash.
+    (unless (and (fixnum? size) (fx<= 1 size libcrypto-int-limit))
+      (assertion-violationf who "~s is not a size from 1 to ~s" size libcrypto-int-limit))
     ;; pkcs5 1 turns off SP 800-132's lower bounds on salt, size and
     ;; iterations, which RFC 8018 does not have.
     (derive who evp-pbkdf2 size
@@ -554,4 +615,4 @@
   (record-writer (record-type-descriptor digest-context)
     (lambda (c p wr)
       (fprintf p "#<digest-context ~a~a>" (if (digest-context-hmac? c) "hmac-" "")
-        (digest-algorithm-name (digest-context-algorithm c))))))
+        (digest-algorithm-name (context-algorithm c))))))
