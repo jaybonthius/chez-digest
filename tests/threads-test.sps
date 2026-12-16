@@ -46,9 +46,10 @@
 
 ;; A step that starts a collection waits until every other thread stops in
 ;; Scheme code or lets it collect, so the longest step is the longest wait
-;; the hashing causes.
+;; the hashing causes. The step keeps what it allocates, since at
+;; optimize-level 3 Chez deletes an allocation whose value is unused.
 (define (longest-step-ms hash-once seconds)
-  (let ([done? (box #f)] [finished (box #f)])
+  (let ([done? (box #f)] [finished (box #f)] [allocated (box #f)])
     (fork-thread
       (lambda ()
         (let loop ()
@@ -60,7 +61,7 @@
       (let loop ([longest 0])
         (if (< (real-time) end)
             (let ([start (real-time)])
-              (make-bytevector 262144)
+              (set-box! allocated (make-bytevector 262144))
               (loop (max longest (- (real-time) start))))
             (begin
               (set-box! done? #t)
@@ -88,7 +89,7 @@
             (lambda () (pbkdf2 sha256 key key 2000000 32))))))
 
 ;; On arm64 a compare-and-set fails without cause when the processor loses
-;; its reservation, as a thread switch or a collection can make it do.
+;; its reservation, as a thread switch can make it do.
 (test "one thread's updates never find its context in use, collecting all the while"
   (let ([stop? (box #f)] [bv (pattern 1000000 8)] [c (make-digest-context sha256)])
     (fork-thread

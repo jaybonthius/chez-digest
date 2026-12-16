@@ -33,6 +33,7 @@
 
 (define done? (box #f))
 (define runs (box 0))
+(define allocated (box #f))
 
 (fork-thread
   (lambda ()
@@ -44,12 +45,13 @@
 
 ;; A step that starts a collection waits until every other thread stops in
 ;; Scheme code or lets it collect, so the longest step is the longest wait
-;; the case causes.
+;; the case causes. The step keeps what it allocates, since at
+;; optimize-level 3 Chez deletes an allocation whose value is unused.
 (let ([end (+ (now-ns) (* seconds 1000000000))])
   (let loop ([longest 0] [steps 0])
     (if (< (now-ns) end)
         (let ([start (now-ns)])
-          (make-bytevector 262144)
+          (set-box! allocated (make-bytevector 262144))
           (loop (max longest (- (now-ns) start)) (+ steps 1)))
         (begin
           (set-box! done? #t)
