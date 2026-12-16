@@ -67,23 +67,42 @@
               (let wait () (unless (unbox finished) (sleep (make-time 'time-duration 1000000 0)) (wait)))
               longest))))))
 
-;; Each case would hold collections up for over 100 ms in a plain call:
-;; SHA3-512 takes 200 ms for 64 MiB.
+;; In a plain call, the SHA3-512 cases and the SHAKE outputs would hold
+;; collections up past the bound: SHA3-512 takes 200 ms for 64 MiB of input
+;; and SHAKE256 about 165 ms for 96 MiB of output.
 (test "collections go on while a large input or output is hashed"
-  (let* ([n (* 64 1024 1024)] [big (pattern n 3)] [key (pattern 32 4)] [same (bytevector-copy big)])
+  (let* ([n (* 64 1024 1024)] [m (* 96 1024 1024)] [big (pattern n 3)] [key (pattern 32 4)]
+         [same (bytevector-copy big)])
     (for-each
       (lambda (hash-once)
         (check-equal? '(#t) (list (< (longest-step-ms hash-once 1) 100))))
       (list (lambda () (digest sha256 big))
             (lambda () (digest sha3-512 big))
             (lambda () (digest (shake256 64) big))
-            (lambda () (digest (shake256 n) key))
-            (lambda () (let ([c (make-digest-context (shake128 n))]) (digest-update! c key) (digest-final! c)))
+            (lambda () (digest (shake256 m) key))
+            (lambda () (let ([c (make-digest-context (shake256 m))]) (digest-update! c key) (digest-final! c)))
             (lambda () (hmac sha3-512 key big))
             (lambda () (let ([c (make-digest-context sha3-512)]) (digest-update! c big 1 n) (digest-final! c)))
             (lambda () (digest-port blake2b-512 (open-bytevector-input-port big)))
             (lambda () (digest=? big same))
             (lambda () (pbkdf2 sha256 key key 2000000 32))))))
+
+;; On arm64 a compare-and-set fails without cause when the processor loses
+;; its reservation, as a thread switch or a collection can make it do.
+(test "one thread's updates never find its context in use, collecting all the while"
+  (let ([stop? (box #f)] [bv (pattern 1000000 8)] [c (make-digest-context sha256)])
+    (fork-thread
+      (lambda ()
+        (let loop ()
+          (unless (unbox stop?)
+            (collect-rendezvous)
+            (loop)))))
+    (let ([raised (guard (e [(assertion-violation? e) (condition-message e)])
+                    (do ([i 0 (fx+ i 1)]) ((fx= i 1000000) #f)
+                      (digest-update! c bv i (fx+ i 1))))])
+      (set-box! stop? #t)
+      (check-equal? #f raised)
+      (check-equal? (digest sha256 bv) (digest-final! c)))))
 
 ;; The contexts are made on one thread and dropped when it ends; the main
 ;; thread frees them when it next makes a context. Each round's contexts
