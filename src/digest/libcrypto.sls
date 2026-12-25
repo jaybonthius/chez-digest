@@ -37,16 +37,19 @@
                 handle)))))
 
   ;; macOS's own libcrypto.dylib is LibreSSL, which aborts a process that
-  ;; loads it by that name, so only Homebrew's OpenSSL is tried there.
-  ;; openssl@3 comes first because Homebrew's builds of H2O and curl link
-  ;; it, so that a process using them and this library loads one libcrypto.
+  ;; loads it by that name, so only Homebrew's and MacPorts' OpenSSL are
+  ;; tried there. OpenSSL 3 comes first because their builds of H2O and curl
+  ;; link it, so that a process using them and this library loads one
+  ;; libcrypto.
   (define libcrypto
     (open-first-shared-object 'digest
       '("libcrypto.so.3" "libcrypto.so.4"
         "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib"
         "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib"
+        "/opt/local/libexec/openssl3/lib/libcrypto.3.dylib"
         "/opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib"
-        "/usr/local/opt/openssl@4/lib/libcrypto.4.dylib")))
+        "/usr/local/opt/openssl@4/lib/libcrypto.4.dylib"
+        "/opt/local/libexec/openssl4/lib/libcrypto.4.dylib")))
 
   ;; Chez looks a name given to foreign-procedure up in every object loaded,
   ;; where another libcrypto may answer first; every entry here comes from

@@ -18,6 +18,9 @@ jobs:
         include:
           - runner: macos-26
             openssl: '4'
+          # Homebrew sends its Intel Mac users to MacPorts.
+          - runner: macos-26-intel
+            openssl: macports
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,6 +46,18 @@ jobs:
             if [ -e "$f" ]; then echo "$f is still installed"; exit 1; fi
           done
           "$(brew --prefix openssl@4)/bin/openssl" version
+      # The library prefers Homebrew's, so it must be gone for MacPorts' to load.
+      - if: matrix.openssl == 'macports'
+        run: |
+          brew uninstall --ignore-dependencies openssl@3 openssl@4 || true
+          for f in /usr/local/opt/openssl@3/lib/libcrypto.3.dylib /usr/local/opt/openssl@4/lib/libcrypto.4.dylib; do
+            if [ -e "$f" ]; then echo "$f is still installed"; exit 1; fi
+          done
+          curl -fsSL -o "$RUNNER_TEMP/macports.pkg" https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg
+          sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N install openssl
+          echo /opt/local/bin >> "$GITHUB_PATH"
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-digest
